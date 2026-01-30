@@ -1,42 +1,101 @@
 import json
 import os
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Text
 from datetime import datetime
 from app.models import Entry, Conversation
 import uuid
 from app.utils.embeddings import generate_embedding
 
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, JSON, ForeignKey
+from sqlalchemy.orm import sessionmaker, declarative_base, relationship
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-DATA_FILE = "data/entries.json"
-CONVERSATION_FILE = "data/conversations.json"
+DATABASE_URL = "sqlite+aiosqlite:///data/journal.db"
 
-def _ensure_data_file():
-    """Make sure the data directory and file exist"""
-    os.makedirs("data", exist_ok=True)
+Base = declarative_base()
 
-    if not os.path.exists(DATA_FILE):
-        with open(DATA_FILE, 'w') as f:
-            json.dump([], f)
+class EntryDB(Base):
+    __tablename__ = "entries"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, default="default_user")
+    timestamp = Column(DateTime)
+    type = Column(String)
+    content_text = Column(Text)
+    tags = Column(Text)
+    mood = Column(String, nullable=True)
+    location = Column(String, nullable=True)
+    embedding = Column(Text)    # This is a JSON string
 
-def load_entries() -> List[Entry]:
-    """Load entries from the data file"""
-    _ensure_data_file()
-    with open(DATA_FILE, 'r') as f:
-        return json.load(f)
+class ConversationDB(Base):
+    __tablename__ = "conversations"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, default="default_user")
+    created_at = Column(DateTime)
+    messages = relationship("MessageDB", back_populates="conversation")
 
-def save_entries(entries: List[Dict]):
-    """Save all entries to JSON file"""
-    _ensure_data_file()
-    with open(DATA_FILE, 'w') as f:
-        json.dump(entries, f, indent=2,default=str)
 
-def create_entry(entry: Entry) -> Entry:
-    entries = load_entries()
+class MessageDB(Base):
+    __tablename__ = "messages"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    conversation_id = Column(String, ForeignKey("conversations.id"))
+    role = Column(String)
+    content = Column(Text)
+    timestamp = Column(DateTime, default=datetime.now)
+    conversation = relationship("ConversationDB", back_populates="messages")
+
+engine = create_async_engine(DATABASE_URL)
+AsyncSessionMaker = async_sessionmaker(engine, expire_on_commit=False)
+
+async def init_db():
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+
+
+async def load_entries() -> List[Dict]:
+    async with AsyncSessionMaker() as session:
+        result = await session.execute(select(EntryDB))
+        db_entries = result.scalars().all()
+        
+        entries = []
+        for db_entry in db_entries:
+            entries.append({
+                "id": db_entry.id,
+                "timestamp": db_entry.timestamp,
+                "type": db_entry.type,
+                "content": {
+                    "text": db_entry.content_text
+                },
+                "tags": json.loads(db_entry.tags),
+                "mood": db_entry.mood,
+                "location": db_entry.location,
+                "embedding": json.loads(db_entry.embedding)
+            })
+        return entries
+
+    
+
+async def create_entry(entry: Entry) -> Entry:
     entry.id = str(uuid.uuid4())
     entry.timestamp = datetime.now()
-    entry.embedding = generate_embedding(entry.content["text"])
-    entries.append(entry.model_dump())
-    save_entries(entries)
+    entry.embedding = generate_embedding(entry.content.get("text", ""))
+
+    db_entry = EntryDB(
+        id=entry.id,
+        user_id="default_user",
+        timestamp=entry.timestamp,
+        type=entry.type,
+        content_text=entry.content.get("text", ""),
+        tags=json.dumps(entry.tags),
+        mood=entry.mood,
+        location=entry.location,
+        embedding=entry.embedding
+    )
+
+    async with AsyncSessionMaker() as session:
+        session.add(db_entry) # Return Pydantic model
+        await session.commit()
+    
     return entry
 
 
@@ -47,61 +106,78 @@ def _ensure_conversation_file():
         with open(CONVERSATION_FILE, 'w') as f:
             json.dump([], f)
 
-def create_conversation() -> Conversation:
-    """Create a new conversation"""
-    _ensure_conversation_file()
-
-    conversation = Conversation(
+async def create_conversation() -> Conversation:
+    conversation = ConversationDB(
         id=str(uuid.uuid4()),
-        created_at=datetime.now(),
+        user_id="default_user",
+        created_at=datetime.now()
+    )
+
+    async with AsyncSessionMaker() as session:
+        session.add(conversation)
+        await session.commit()
+    return Conversation(
+        id=conversation.id,
+        created_at=conversation.created_at,
         messages=[]
     )
 
-    conversations = load_conversations()
-    conversations.append(conversation)
-    conversations = [c.model_dump() for c in conversations]
-    with open(CONVERSATION_FILE, 'w') as f:
-        json.dump(conversations, f, indent=2,default=str)
-    return conversation
 
-def load_conversations() -> List[Conversation]:
-    """Load a conversation from the data file"""
-    _ensure_conversation_file()
-    with open(CONVERSATION_FILE, 'r') as f:
-        conversations = json.load(f)
-    return [Conversation(**conversation) for conversation in conversations]
-
-def save_conversation(conversation: Conversation):
-    """Save ALL conversations to the data file"""
-    conversations = load_conversations()
-    for i, c in enumerate(conversations):
-        if c.id == conversation.id:
-            conversations[i] = conversation
-            break
-    else:
-        conversations.append(conversation)
-
-    conversations = [c.model_dump() for c in conversations]
-    with open(CONVERSATION_FILE, 'w') as f:
-        json.dump(conversations, f, indent=2,default=str)
-    return conversation
+# def load_conversations() -> List[Conversation]:
+#     """Load a conversation from the data file"""
+#     _ensure_conversation_file()
+#     with open(CONVERSATION_FILE, 'r') as f:
+#         conversations = json.load(f)
+#     return [Conversation(**conversation) for conversation in conversations]
 
 
-def get_conversation_by_id(id: str) -> Optional[Conversation]:
-    """Get a conversation by id"""
-    conversations = load_conversations()
-    for conversation in conversations:
-        if conversation.id == id:
-            return conversation
-    return None
+async def get_conversation_by_id(id: str) -> Optional[Conversation]:
+    async with AsyncSessionMaker() as session:
+        result = await session.execute(select(ConversationDB).where(ConversationDB.id == id))
+        db_conversation = result.scalar_one_or_none()
+        if db_conversation:
+            return Conversation(
+                id=db_conversation.id,
+                created_at=db_conversation.created_at,
+                messages=[Message(
+                    role=message.role,
+                    content=message.content
+                ) for message in db_conversation.messages]
+            )
+        return None
 
-# def update_conversation(conversation: Conversation, message: Message) -> Optional[Conversation]:
-#     """Update a conversation"""
+async def update_conversation(id: str, instruction: str, new_message: Optional[Message] = None):
+    # instruction can be either of "add", "delete"
+    async with AsyncSessionMaker() as session:
+        result = await session.execute(select(ConversationDB).where(ConversationDB.id == id))
+        db_conversation = result.scalar_one_or_none()
+        if not db_conversation:
+            return None
+        
+        if instruction == "add" and new_message:
+            # Create new MessageDB and add to conversation
+            db_message = MessageDB(
+                conversation_id=db_conversation.id,
+                role=new_message.role,
+                content=new_message.content,
+                timestamp=datetime.now()
+            )
+            session.add(db_message)
+            
+        elif instruction == "delete":
+            # Delete last message
+            if db_conversation.messages:
+                last_message = db_conversation.messages[-1]
+                session.delete(last_message)
 
-#     # Verify conversation exists
-#     if not conversation:
-#         return None
+        else:
+            return None
 
-#     conversation.messages.append(message.model_dump())
-#     save_conversation(conversation)
-#     return conversation
+        await session.commit()
+        await session.refresh(db_conversation)
+        
+        return Conversation(
+            id=db_conversation.id,
+            created_at=db_conversation.created_at,
+            messages=[Message(role=m.role, content=m.content) for m in db_conversation.messages]
+        )

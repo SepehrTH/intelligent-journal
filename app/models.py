@@ -1,19 +1,18 @@
 from pydantic import BaseModel, Field
 from datetime import datetime
 from typing import Optional, List, Dict
+import uuid
 
 class Entry(BaseModel):
-    id: Optional[str] = None
-    # user_id: int
-    timestamp: datetime
-    type: str = "text"  # "text", "voice", "image", or "mixed"
-    content: Dict
+    id: Optional[str] = None  # Set in create_entry function
+    user_id: str = "default_user"
+    timestamp: Optional[datetime] = None  # Set in create_entry function
+    type: str = "text"
+    content: Dict = Field(default_factory=dict)
     tags: List[str] = Field(default_factory=list)
     mood: Optional[str] = None
     location: Optional[str] = None
-    embedding: Optional[List[float]] = None
-    # related_calendar_events: List[str] = Field(default_factory=list)
-    # related_entries: List[str] = Field(default_factory=list)
+    embedding: List[float] = Field(default_factory=list)
 
 
 class Conversation(BaseModel):

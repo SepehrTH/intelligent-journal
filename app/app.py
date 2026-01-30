@@ -1,9 +1,17 @@
 from fastapi import FastAPI, APIRouter
 from app.models import Entry, ChatRequest
-from app.database import create_entry, load_entries
+from app.database import create_entry, load_entries, init_db
 from app.services.ai_service import chat_with_journal
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Initialize the database
+    await init_db()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 api_v1 = APIRouter(prefix="/api/v1")
 
