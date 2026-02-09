@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+pydantic
+sqlalchemy
+aiosqlite
+groq
+python-dotenv
+scikit-learn
+numpy
+sentence-transformers
